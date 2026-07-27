@@ -286,7 +286,7 @@ footer.note{
 /* ═══════════════════════════════════════════════════════════════════
    1. THE ONLY BLOCK THAT CHANGES WHEN YOU DEPLOY TO NETLIFY
    ═══════════════════════════════════════════════════════════════════ */
-const API_MODE = "artifact";   // ← change to "netlify" after deploying
+const API_MODE = "netlify";   // ← change to "netlify" after deploying
 
 async function callClaude(body){
   const endpoint = API_MODE === "netlify"
