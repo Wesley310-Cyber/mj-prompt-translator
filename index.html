@@ -286,11 +286,11 @@ footer.note{
 /* ═══════════════════════════════════════════════════════════════════
    1. THE ONLY BLOCK THAT CHANGES WHEN YOU DEPLOY TO NETLIFY
    ═══════════════════════════════════════════════════════════════════ */
-const API_MODE = "netlify";   // ← change to "netlify" after deploying
+const API_MODE = "netlify";   // "artifact" calls the API directly; "netlify" goes through the edge function
 
 async function callClaude(body){
   const endpoint = API_MODE === "netlify"
-    ? "/.netlify/functions/analyze"
+    ? "/api/analyze"
     : "https://api.anthropic.com/v1/messages";
 
   const res = await fetch(endpoint,{
@@ -298,8 +298,33 @@ async function callClaude(body){
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify(body)
   });
-  if(!res.ok) throw new Error("The model call failed with status " + res.status + ".");
-  const data = await res.json();
+
+  let data;
+  if(API_MODE === "netlify"){
+    // The edge function opens the response immediately and holds it open with
+    // newline heartbeats while it waits on Claude. Read to the end, then parse.
+    if(!res.ok) throw new Error("The edge function returned status " + res.status + ".");
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    for(;;){
+      const { done, value } = await reader.read();
+      if(done) break;
+      buf += dec.decode(value,{ stream:true });
+    }
+    buf += dec.decode();
+    try{ data = JSON.parse(buf.trim()); }
+    catch{ throw new Error("The response came back unreadable. Check the function log in Netlify."); }
+  }else{
+    if(!res.ok) throw new Error("The model call failed with status " + res.status + ".");
+    data = await res.json();
+  }
+
+  if(data.error){
+    throw new Error(typeof data.error === "string" ? data.error : (data.error.message || "The API returned an error."));
+  }
+  if(!Array.isArray(data.content)){
+    throw new Error("The API returned no usable content.");
+  }
   return data.content.filter(b=>b.type==="text").map(b=>b.text).join("\n");
 }
 
