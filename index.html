@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reverse Bench — MidJourney v8.2 Prompt Translator</title>
+<title>Reverse Bench — MidJourney V9 Prompt Translator</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,400&family=Outfit:wght@200;300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -194,6 +194,21 @@ footer.note{
   margin-top:34px;padding-top:18px;border-top:1px solid var(--border);
   font-size:12px;color:var(--dim);opacity:.8;line-height:1.6;
 }
+.swapgrid{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+.swapgrid .wide{grid-column:1/-1}
+@media(max-width:560px){.swapgrid{grid-template-columns:1fr}}
+.swapbtns{display:flex;gap:10px;flex-wrap:wrap}
+.swapbtns button{
+  padding:12px 16px;cursor:pointer;border-radius:2px;border:1px solid var(--gold);
+  font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+}
+#swapGo{background:var(--gold);color:#06383E;font-weight:500;flex:1}
+#swapReset{background:transparent;color:var(--gold)}
+.swapbtns button:disabled{opacity:.4;cursor:not-allowed}
+#swap{display:none;margin-bottom:20px}
+#readout{margin-bottom:20px}
+#readout + #swap{margin-top:0}
+.hintline{font-size:12px;color:var(--dim);margin:0 0 14px}
 </style>
 
 <div class="wrap">
@@ -203,7 +218,7 @@ footer.note{
       <div class="rule"></div>
     </div>
     <p>Reads an image, reports what it finds, then compiles the finding into MidJourney syntax at three working lengths.</p>
-    <div class="stamp">Target model · v8.2</div>
+    <div class="stamp">Target model · V9</div>
   </header>
 
   <div class="bench">
@@ -230,9 +245,18 @@ footer.note{
         <div class="ctl">
           <label for="ver">Version</label>
           <select id="ver">
-            <option value="8.2" selected>8.2 — current default</option>
+            <option value="9" selected>9 — current default</option>
+            <option value="8.2">8.2</option>
             <option value="8.1">8.1</option>
             <option value="7">7</option>
+          </select>
+        </div>
+        <div class="ctl">
+          <label for="arSel">Aspect ratio <var>--ar</var></label>
+          <select id="arSel">
+            <option value="" selected>Match the image</option>
+            <option>16:9</option><option>9:16</option><option>4:5</option>
+            <option>1:1</option><option>3:2</option><option>2:3</option>
           </select>
         </div>
         <div class="toggles">
@@ -266,6 +290,32 @@ footer.note{
       <section class="panel" id="readout">
         <p class="legend">Reading</p>
         <dl id="fields"></dl>
+      </section>
+
+      <section class="panel" id="swap">
+        <p class="legend">Swap</p>
+        <p class="hintline">The subject stays. Change what's around it, then rewrite. Anything left on "Keep original" comes from your image.</p>
+        <div class="swapgrid">
+          <div class="ctl wide">
+            <label for="swSetting">New setting</label>
+            <input type="text" id="swSetting" placeholder="e.g. a terrace above the sea — leave blank to keep">
+          </div>
+          <div class="ctl"><label for="swLook">Look</label><select id="swLook"></select></div>
+          <div class="ctl">
+            <label for="swScope">Apply the look to</label>
+            <select id="swScope">
+              <option value="background" selected>Background only</option>
+              <option value="whole">Whole image</option>
+            </select>
+          </div>
+          <div class="ctl"><label for="swLight">Light</label><select id="swLight"></select></div>
+          <div class="ctl"><label for="swComp">Composition</label><select id="swComp"></select></div>
+          <div class="ctl wide"><label for="swColor">Color</label><select id="swColor"></select></div>
+        </div>
+        <div class="swapbtns">
+          <button id="swapGo">Rewrite with swaps</button>
+          <button id="swapReset">Back to original</button>
+        </div>
       </section>
 
       <div id="empty">
@@ -333,7 +383,7 @@ const MODEL = "claude-sonnet-4-6";
 /* ═══════════════════════════════════════════════════════════════════
    2. PROMPTS — the actual product
    ═══════════════════════════════════════════════════════════════════ */
-const EXTRACT_SYSTEM = `You are a forensic image analyst feeding a MidJourney v8.2 prompt pipeline.
+const EXTRACT_SYSTEM = `You are a forensic image analyst feeding a MidJourney V9 prompt pipeline.
 
 Examine the image and report what is physically there. Observe; do not evaluate, praise, or interpret meaning.
 
@@ -380,7 +430,7 @@ Rules:
 - Every string filled. If something is genuinely absent, say what is there instead — never "none" or "n/a".
 - Be concrete. "Sodium vapour streetlight raking from camera left" beats "moody lighting".`;
 
-const COMPILE_SYSTEM = `You are a MidJourney v8.2 prompt engineer. You receive a JSON analysis of a reference image and write prompts that would reconstruct it.
+const COMPILE_SYSTEM = `You are a MidJourney V9 prompt engineer. You receive a JSON analysis of a reference image and write prompts that would reconstruct it.
 
 Return ONLY a JSON object. No preamble, no markdown fences.
 
@@ -401,10 +451,91 @@ Lengths, counting characters not words:
 All three describe the same image and must not contradict each other.`;
 
 /* ═══════════════════════════════════════════════════════════════════
+   2b. VOCABULARY — the 12 looks are copied from the Notion "Visual Terms"
+   database. To add a term, add a line here.
+   ═══════════════════════════════════════════════════════════════════ */
+const LOOKS = {
+  "Styles": {
+    "Art Deco":"Art Deco, 1920s symmetrical sunburst geometry, gold linework on deep emerald and black, glossy lacquer",
+    "Art Nouveau":"Art Nouveau, flowing whiplash curves, twining vines and iris flowers, soft sage, ochre and dusty rose, decorative organic linework",
+    "Bauhaus":"Bauhaus, large solid circle, triangle and square in primary red, blue and yellow with a few bold black bars on off-white, asymmetrical balance, generous empty space, no grid of lines",
+    "Brutalism":"Brutalism, raw board-marked concrete, massive forms, monochrome grey, hard directional sunlight with sharp shadows",
+    "Japandi":"Japandi, pale oak, linen and handmade textures, warm neutral palette, calm uncluttered interior, a single dry branch",
+    "Memphis":"Memphis design, 1980s, clashing pastel and neon colors, squiggles, confetti dots, black-and-white stripes, playful geometric blocks",
+    "Mid-Century Modern":"Mid-Century Modern, 1950s interior, warm teak wood, mustard, teal and burnt orange, clean lines, atomic-era accents"
+  },
+  "Mood, material, space, technique": {
+    "Austere":"austere, bare and unadorned, severe, rough grey stone surfaces, muted colorless tones, hard cold light, nothing extra",
+    "Diaphanous":"diaphanous, sheer and gauzy, almost transparent, soft light passing through, airy pale tones",
+    "Liminal":"liminal, an empty transitional hallway with an open doorway, twilight half-light, quiet, in-between, faintly uncanny",
+    "Pastiche":"pastiche of a 17th-century Dutch still-life oil painting, dark background, warm window light, visible brushwork, aged varnish",
+    "Trompe-l'œil":"trompe-l'oeil, a hyper-realistic painting on a flat plaster wall that fools the eye into seeing real depth, painted shadows, painted niche edge"
+  }
+};
+const LIGHTS = {
+  "Golden hour":"golden hour, low warm sun, long soft shadows",
+  "Chiaroscuro":"chiaroscuro, one hard side light, deep black shadows",
+  "Rim light":"rim light from behind, glowing edge, subject mostly in shadow",
+  "High-key":"high-key lighting, bright, even, almost no shadows"
+};
+const COMPS = {
+  "Symmetry":"centered symmetrical composition",
+  "Rule of thirds":"subject on the left third",
+  "Negative space":"small subject, vast negative space",
+  "Low angle":"low angle shot looking up at the subject"
+};
+const COLORS = {
+  "Monochrome (blue)":"monochrome blue palette",
+  "Duotone":"duotone, deep navy and coral",
+  "Analogous":"analogous palette of yellow, orange and red",
+  "Complementary":"complementary teal and orange"
+};
+
+const SWAP_RULES = `
+
+SWAP MODE. The user is restaging the same subject. The JSON carries a "swaps" object.
+- Every entry in "swaps" is mandatory and replaces whatever the original image had. State it early, within the first forty words where possible.
+- Keep the subject's identity, pose, wardrobe and distinguishing features as analysed, unless swaps.look_applies_to is "whole image", which restyles their rendering too.
+- When swaps.look_applies_to is "background only", the look describes the environment behind and around the subject and nothing about the subject changes.
+- swaps.light, swaps.composition and swaps.colour override anything that conflicts inside swaps.look.
+- Never mention the replaced original setting, light, framing or colours.
+- Include hex codes only if the JSON still contains them.`;
+
+/* Remove the parts of the reading that a swap replaces, so nothing contradicts it. */
+function applySwaps(a, sw){
+  const x = JSON.parse(JSON.stringify(a));
+  const env = x.environment || {};
+  const whole = sw.look && sw.scope === "whole";
+  const swaps = {};
+  delete x.headline;
+
+  if(sw.setting || sw.look){
+    x.environment = { setting: sw.setting || env.setting || "" };
+    if(x.light){ delete x.light.practicals; delete x.light.atmospherics; }
+    delete x.colour;
+  }
+  if(sw.setting) swaps.setting = sw.setting;
+  if(sw.look){
+    swaps.look = sw.look;
+    swaps.look_applies_to = whole ? "whole image" : "background only";
+    if(whole){ delete x.style; delete x.medium; }
+  }
+  if(sw.light){ delete x.light; swaps.light = sw.light; }
+  if(sw.composition){
+    delete x.composition;
+    if(x.camera){ delete x.camera.shot_size; delete x.camera.angle_height; }
+    swaps.composition = sw.composition;
+  }
+  if(sw.colour){ delete x.colour; swaps.colour = sw.colour; }
+  x.swaps = swaps;
+  return x;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
    3. STATE + HELPERS
    ═══════════════════════════════════════════════════════════════════ */
 const $ = id => document.getElementById(id);
-let imgB64 = null, analysis = null, prompts = null;
+let imgB64 = null, analysis = null, prompts = null, original = null;
 
 const AR = [[1,1],[4,5],[5,4],[2,3],[3,2],[3,4],[4,3],[9,16],[16,9],[21,9],[9,21]];
 function snapAr(w,h){
@@ -441,6 +572,12 @@ function ingest(file){
     c.getContext("2d").drawImage(img,0,0,c.width,c.height);
     imgB64 = c.toDataURL("image/jpeg",0.9).split(",")[1];
 
+    analysis = prompts = original = null;
+    $("tiers").innerHTML = "";
+    $("readout").style.display = "none";
+    $("swap").style.display = "none";
+    $("empty").style.display = "block";
+
     $("preview").src = url;
     $("preview").style.display = "block";
     $("drop").querySelector(".hint").style.display = "none";
@@ -463,9 +600,9 @@ drop.addEventListener("drop", e => ingest(e.dataTransfer.files[0]));
 /* ---- parameter block, rebuilt live ---- */
 function paramString(){
   const p = [];
-  p.push("--ar " + ($("sAr").textContent === "—" ? "1:1" : $("sAr").textContent));
+  p.push("--ar " + ($("arSel").value || ($("sAr").textContent === "—" ? "1:1" : $("sAr").textContent)));
   p.push("--v " + $("ver").value);
-  if($("tRaw").getAttribute("aria-pressed") === "true")  p.push("--style raw");
+  if($("tRaw").getAttribute("aria-pressed") === "true")  p.push("--raw");
   if($("tTile").getAttribute("aria-pressed") === "true") p.push("--tile");
   const sty = +$("sty").value, cha = +$("cha").value, wei = +$("wei").value;
   if(sty !== 100) p.push("--stylize " + sty);
@@ -479,7 +616,7 @@ function paramString(){
   $("v" + id[0].toUpperCase() + id.slice(1)).textContent = e.target.value;
   render();
 });
-["ver","sref"].forEach(id => $(id).oninput = render);
+["ver","sref","arSel"].forEach(id => $(id).oninput = render);
 ["tRaw","tTile"].forEach(id => $(id).onclick = e => {
   const on = e.target.getAttribute("aria-pressed") === "true";
   e.target.setAttribute("aria-pressed", String(!on));
@@ -496,6 +633,30 @@ function parseJson(raw){
   return JSON.parse(clean.slice(start, end+1));
 }
 
+async function compile(data, system){
+  const ask = content => callClaude({
+    model: MODEL, max_tokens: 4000, system, messages:[{ role:"user", content }]
+  });
+  const json = "Analysis JSON:\n" + JSON.stringify(data);
+  let out = parseJson(await ask(json));
+
+  /* MEASURED CORRECTION — code counts, the model rewrites */
+  let tries = 0;
+  while((out.full.length < 2000 || out.full.length > 2500) && tries < 2){
+    tries++;
+    const len = out.full.length;
+    const dir = len < 2000
+      ? "It is " + (2000-len) + " characters SHORT. Expand it using further specific observation drawn from the analysis JSON — new material, optical, and colour detail. Do not pad or repeat."
+      : "It is " + (len-2500) + " characters LONG. Cut the least load-bearing clauses. Protect the first thirty words entirely.";
+    say("Length correction " + tries + " of 2 — currently " + len + " characters.");
+    const revised = parseJson(await ask(
+      json + "\n\nYour previous 'full' prompt was:\n" + out.full +
+      "\n\n" + dir + " Return the full JSON object with all three tiers again."));
+    if(revised.full) out = revised;
+  }
+  return out;
+}
+
 $("run").onclick = async () => {
   if(!imgB64) return;
   $("run").disabled = true;
@@ -503,6 +664,8 @@ $("run").onclick = async () => {
   $("empty").style.display = "none";
   $("tiers").innerHTML = "";
   $("readout").style.display = "none";
+  $("swap").style.display = "none";
+  analysis = prompts = original = null;
 
   try{
     /* PASS 1 — extraction */
@@ -519,31 +682,8 @@ $("run").onclick = async () => {
 
     /* PASS 2 — compilation */
     say("Pass 2 of 2 — compiling the prompt tiers.");
-    const raw2 = await callClaude({
-      model: MODEL, max_tokens: 4000, system: COMPILE_SYSTEM,
-      messages:[{ role:"user", content:"Analysis JSON:\n" + JSON.stringify(analysis) }]
-    });
-    prompts = parseJson(raw2);
-
-    /* MEASURED CORRECTION — code counts, the model rewrites */
-    let tries = 0;
-    while((prompts.full.length < 2000 || prompts.full.length > 2500) && tries < 2){
-      tries++;
-      const len = prompts.full.length;
-      const dir = len < 2000
-        ? "It is " + (2000-len) + " characters SHORT. Expand it using further specific observation drawn from the analysis JSON — new material, optical, and colour detail. Do not pad or repeat."
-        : "It is " + (len-2500) + " characters LONG. Cut the least load-bearing clauses. Protect the first thirty words entirely.";
-      say("Length correction " + tries + " of 2 — currently " + len + " characters.");
-      const fix = await callClaude({
-        model: MODEL, max_tokens: 4000, system: COMPILE_SYSTEM,
-        messages:[{ role:"user", content:
-          "Analysis JSON:\n" + JSON.stringify(analysis) +
-          "\n\nYour previous 'full' prompt was:\n" + prompts.full +
-          "\n\n" + dir + " Return the full JSON object with all three tiers again." }]
-      });
-      const revised = parseJson(fix);
-      if(revised.full) prompts = revised;
-    }
+    prompts = original = await compile(analysis, COMPILE_SYSTEM);
+    $("swap").style.display = "block";
 
     render();
     say("");
@@ -553,6 +693,51 @@ $("run").onclick = async () => {
     $("scan").classList.remove("on");
     $("run").disabled = false;
   }
+};
+
+/* ---- swap menus ---- */
+function fill(id, map){
+  const sel = $(id);
+  sel.add(new Option("Keep original",""));
+  for(const [k,v] of Object.entries(map)){
+    if(typeof v === "string"){ sel.add(new Option(k,v)); continue; }
+    const g = document.createElement("optgroup"); g.label = k;
+    for(const [name,phrase] of Object.entries(v)) g.appendChild(new Option(name,phrase));
+    sel.appendChild(g);
+  }
+}
+fill("swLook",LOOKS); fill("swLight",LIGHTS); fill("swComp",COMPS); fill("swColor",COLORS);
+
+$("swapGo").onclick = async () => {
+  if(!analysis) return;
+  const sw = {
+    setting: $("swSetting").value.trim(), look: $("swLook").value, scope: $("swScope").value,
+    light: $("swLight").value, composition: $("swComp").value, colour: $("swColor").value
+  };
+  if(!(sw.setting || sw.look || sw.light || sw.composition || sw.colour)){
+    say("Pick at least one swap first.", true); return;
+  }
+  const source = analysis;
+  ["swapGo","swapReset","run"].forEach(id => $(id).disabled = true);
+  try{
+    say("Rewriting with your swaps.");
+    const out = await compile(applySwaps(source, sw), COMPILE_SYSTEM + SWAP_RULES);
+    if(source !== analysis) return;   // a different image was loaded meanwhile
+    prompts = out;
+    render();
+    say("");
+  }catch(err){
+    say(err.message + " Your earlier prompts are still below.", true);
+  }finally{
+    ["swapGo","swapReset","run"].forEach(id => $(id).disabled = false);
+  }
+};
+$("swapReset").onclick = () => {
+  ["swSetting","swLook","swLight","swComp","swColor"].forEach(id => $(id).value = "");
+  $("swScope").value = "background";
+  prompts = original;
+  render();
+  say("");
 };
 
 /* ═══════════════════════════════════════════════════════════════════
