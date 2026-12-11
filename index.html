@@ -202,7 +202,19 @@ footer.note{
   padding:12px 16px;cursor:pointer;border-radius:2px;border:1px solid var(--gold);
   font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;
 }
-#swapGo{background:var(--gold);color:#06383E;font-weight:500;flex:1}
+#previewGo,#swapGo{background:var(--gold);color:#06383E;font-weight:500;flex:1}
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.compare figure{margin:0;min-width:0}
+.compare img,.stage{width:100%;height:340px;object-fit:contain;background:#052F35;border-radius:3px;display:block}
+.stage{display:flex;align-items:center;justify-content:center;text-align:center}
+.stage img[hidden]{display:none}
+.stage span{font-size:12px;color:var(--dim);padding:12px}
+.compare figcaption{font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-top:6px}
+#history{display:flex;gap:8px;overflow-x:auto;margin-bottom:12px}
+#history button{padding:0;border:1px solid var(--border);background:none;cursor:pointer;flex:none;border-radius:2px}
+#history button[aria-current=true]{border-color:var(--gold);border-width:2px}
+#history img{width:62px;height:62px;object-fit:cover;display:block}
+@media(max-width:560px){.compare img,.stage{height:210px}}
 #swapReset{background:transparent;color:var(--gold)}
 .swapbtns button:disabled{opacity:.4;cursor:not-allowed}
 #swap{display:none;margin-bottom:20px}
@@ -287,14 +299,14 @@ footer.note{
     <div>
       <div id="status"></div>
 
-      <section class="panel" id="readout">
-        <p class="legend">Reading</p>
-        <dl id="fields"></dl>
-      </section>
-
       <section class="panel" id="swap">
-        <p class="legend">Swap</p>
-        <p class="hintline">The subject stays. Change what's around it, then rewrite. Anything left on "Keep original" comes from your image.</p>
+        <p class="legend">Swap and preview</p>
+        <div class="compare">
+          <figure><img id="beforeImg" alt="Your original image"><figcaption>Original</figcaption></figure>
+          <figure><div class="stage"><img id="afterImg" alt="Preview with your swaps" hidden><span id="afterNote">Pick a change, then press Preview</span></div><figcaption id="afterCap">Preview</figcaption></figure>
+        </div>
+        <div id="history" aria-label="Earlier previews"></div>
+        <p class="hintline">The subject stays. Preview as often as you like, then generate the prompt. The preview is made by Gemini, so treat it as a sketch of what MidJourney will do.</p>
         <div class="swapgrid">
           <div class="ctl wide">
             <label for="swSetting">New setting</label>
@@ -313,9 +325,15 @@ footer.note{
           <div class="ctl wide"><label for="swColor">Color</label><select id="swColor"></select></div>
         </div>
         <div class="swapbtns">
-          <button id="swapGo">Rewrite with swaps</button>
-          <button id="swapReset">Back to original</button>
+          <button id="previewGo">Preview</button>
+          <button id="swapGo">Generate prompt</button>
+          <button id="swapReset">Reset</button>
         </div>
+      </section>
+
+      <section class="panel" id="readout">
+        <p class="legend">Reading</p>
+        <dl id="fields"></dl>
       </section>
 
       <div id="empty">
@@ -338,16 +356,30 @@ footer.note{
    ═══════════════════════════════════════════════════════════════════ */
 const API_MODE = "netlify";   // "artifact" calls the API directly; "netlify" goes through the edge function
 
+/* Sends the site password only after the server asks for it. */
+async function post(url, body){
+  const send = () => {
+    const headers = { "Content-Type":"application/json" };
+    const pw = sessionStorage.getItem("pw");
+    if(pw) headers["x-site-password"] = pw;
+    return fetch(url,{ method:"POST", headers, body:JSON.stringify(body) });
+  };
+  let res = await send();
+  if(res.status === 401){
+    const pw = prompt("Site password");
+    if(pw) sessionStorage.setItem("pw", pw);
+    res = await send();
+    if(res.status === 401){ sessionStorage.removeItem("pw"); throw new Error("That password wasn't accepted."); }
+  }
+  return res;
+}
+
 async function callClaude(body){
   const endpoint = API_MODE === "netlify"
     ? "/api/analyze"
     : "https://api.anthropic.com/v1/messages";
 
-  const res = await fetch(endpoint,{
-    method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body:JSON.stringify(body)
-  });
+  const res = await post(endpoint, body);
 
   let data;
   if(API_MODE === "netlify"){
@@ -575,8 +607,10 @@ function ingest(file){
     analysis = prompts = original = null;
     $("tiers").innerHTML = "";
     $("readout").style.display = "none";
-    $("swap").style.display = "none";
-    $("empty").style.display = "block";
+    $("empty").style.display = "none";
+    $("swap").style.display = "block";
+    $("beforeImg").src = url;
+    clearPreviews();
 
     $("preview").src = url;
     $("preview").style.display = "block";
@@ -657,43 +691,44 @@ async function compile(data, system){
   return out;
 }
 
-$("run").onclick = async () => {
-  if(!imgB64) return;
-  $("run").disabled = true;
+async function extract(){
+  say("Reading the image.");
+  const image = imgB64;
+  const raw = await callClaude({
+    model: MODEL, max_tokens: 4000, system: EXTRACT_SYSTEM,
+    messages:[{ role:"user", content:[
+      { type:"image", source:{ type:"base64", media_type:"image/jpeg", data:image } },
+      { type:"text", text:"Analyse this image and return the JSON." }
+    ]}]
+  });
+  if(image !== imgB64) return false;      // a different image was loaded meanwhile
+  analysis = parseJson(raw);
+  showReadout(analysis);
+  return true;
+}
+
+const BUTTONS = ["run","previewGo","swapGo","swapReset"];
+async function busy(job){
+  BUTTONS.forEach(id => $(id).disabled = true);
   $("scan").classList.add("on");
-  $("empty").style.display = "none";
-  $("tiers").innerHTML = "";
-  $("readout").style.display = "none";
-  $("swap").style.display = "none";
-  analysis = prompts = original = null;
-
-  try{
-    /* PASS 1 — extraction */
-    say("Pass 1 of 2 — reading the image.");
-    const raw1 = await callClaude({
-      model: MODEL, max_tokens: 4000, system: EXTRACT_SYSTEM,
-      messages:[{ role:"user", content:[
-        { type:"image", source:{ type:"base64", media_type:"image/jpeg", data:imgB64 } },
-        { type:"text", text:"Analyse this image and return the JSON." }
-      ]}]
-    });
-    analysis = parseJson(raw1);
-    showReadout(analysis);
-
-    /* PASS 2 — compilation */
-    say("Pass 2 of 2 — compiling the prompt tiers.");
-    prompts = original = await compile(analysis, COMPILE_SYSTEM);
-    $("swap").style.display = "block";
-
-    render();
-    say("");
-  }catch(err){
-    say(err.message + " Nothing was lost — press Read the image to try again.", true);
-  }finally{
+  try{ await job(); }
+  catch(err){ say(err.message + " Nothing was lost — you can try again.", true); }
+  finally{
     $("scan").classList.remove("on");
-    $("run").disabled = false;
+    BUTTONS.forEach(id => $(id).disabled = false);
   }
-};
+}
+
+$("run").onclick = () => { if(imgB64) busy(async () => {
+  if(!await extract()) return;
+  const image = imgB64;
+  say("Compiling the prompt tiers.");
+  const out = await compile(analysis, COMPILE_SYSTEM);
+  if(image !== imgB64) return;
+  prompts = original = out;
+  render();
+  say("");
+}); };
 
 /* ---- swap menus ---- */
 function fill(id, map){
@@ -708,34 +743,95 @@ function fill(id, map){
 }
 fill("swLook",LOOKS); fill("swLight",LIGHTS); fill("swComp",COMPS); fill("swColor",COLORS);
 
-$("swapGo").onclick = async () => {
-  if(!analysis) return;
-  const sw = {
+const FIELDS = ["swSetting","swLook","swScope","swLight","swComp","swColor"];
+function readSwaps(){
+  return {
     setting: $("swSetting").value.trim(), look: $("swLook").value, scope: $("swScope").value,
     light: $("swLight").value, composition: $("swComp").value, colour: $("swColor").value
   };
-  if(!(sw.setting || sw.look || sw.light || sw.composition || sw.colour)){
-    say("Pick at least one swap first.", true); return;
-  }
-  const source = analysis;
-  ["swapGo","swapReset","run"].forEach(id => $(id).disabled = true);
-  try{
-    say("Rewriting with your swaps.");
-    const out = await compile(applySwaps(source, sw), COMPILE_SYSTEM + SWAP_RULES);
-    if(source !== analysis) return;   // a different image was loaded meanwhile
-    prompts = out;
-    render();
+}
+const hasSwap = sw => !!(sw.setting || sw.look || sw.light || sw.composition || sw.colour);
+
+function editInstruction(sw){
+  const whole = sw.look && sw.scope === "whole";
+  const lines = [ whole
+    ? "Edit this photo. Keep the main subject recognisably the same person or object, with the same pose and clothing design."
+    : "Edit this photo. Keep the main subject exactly the same: face, body, pose, clothing and proportions." ];
+  if(sw.setting) lines.push("Move the subject to this new setting: " + sw.setting + ".");
+  if(sw.look) lines.push(whole ? "Restyle the whole image as: " + sw.look + "."
+                               : "Restyle only the background and surroundings as: " + sw.look + ".");
+  if(sw.light) lines.push("Relight the scene: " + sw.light + ".");
+  if(sw.composition) lines.push("Recompose the shot: " + sw.composition + ".");
+  if(sw.colour) lines.push("Color palette: " + sw.colour + ".");
+  lines.push("Where an instruction above conflicts with the look, the light, composition and color instructions win. Do not add text.");
+  return lines.join("\n");
+}
+
+/* ---- previews ---- */
+let shots = [];
+function clearPreviews(){
+  shots = [];
+  $("history").innerHTML = "";
+  $("afterImg").hidden = true;
+  $("afterNote").hidden = false;
+  $("afterCap").textContent = "Preview";
+}
+function showShot(i, restore){
+  const shot = shots[i];
+  $("afterImg").src = shot.src;
+  $("afterImg").hidden = false;
+  $("afterNote").hidden = true;
+  $("afterCap").textContent = "Preview " + (i+1) + " of " + shots.length;
+  if(restore) FIELDS.forEach(id => $(id).value = shot.fields[id]);
+  [...$("history").children].forEach((b,n) => b.setAttribute("aria-current", String(n === i)));
+}
+
+$("previewGo").onclick = () => {
+  const sw = readSwaps(), ratio = $("arSel").value;
+  if(!hasSwap(sw) && !ratio){ say("Pick at least one change first.", true); return; }
+  busy(async () => {
+    say("Making your preview. This can take half a minute.");
+    const image = imgB64;
+    const fields = Object.fromEntries(FIELDS.map(id => [id, $(id).value]));
+    const res = await post("/api/preview", { image, instruction: editInstruction(sw), ratio });
+    if(!res.ok) throw new Error("The preview function returned status " + res.status + ".");
+    let data;
+    try{ data = JSON.parse((await res.text()).trim()); }
+    catch{ throw new Error("The preview came back unreadable."); }
+    if(data.error) throw new Error(data.error);
+    if(image !== imgB64) return;
+    shots.push({ src:"data:" + data.mime + ";base64," + data.image, fields });
+    const i = shots.length - 1;
+    const b = document.createElement("button");
+    b.setAttribute("aria-label", "Show preview " + (i+1) + " and its settings");
+    const t = document.createElement("img"); t.src = shots[i].src; t.alt = "";
+    b.appendChild(t);
+    b.onclick = () => showShot(i, true);
+    $("history").appendChild(b);
+    showShot(i, false);
     say("");
-  }catch(err){
-    say(err.message + " Your earlier prompts are still below.", true);
-  }finally{
-    ["swapGo","swapReset","run"].forEach(id => $(id).disabled = false);
-  }
+  });
 };
+
+$("swapGo").onclick = () => { if(imgB64) busy(async () => {
+  const sw = readSwaps(), image = imgB64;
+  if(!analysis && !await extract()) return;
+  say("Writing your prompt.");
+  const out = hasSwap(sw)
+    ? await compile(applySwaps(analysis, sw), COMPILE_SYSTEM + SWAP_RULES)
+    : (original || await compile(analysis, COMPILE_SYSTEM));
+  if(image !== imgB64) return;
+  if(!hasSwap(sw)) original = out;
+  prompts = out;
+  render();
+  say("");
+}); };
+
 $("swapReset").onclick = () => {
   ["swSetting","swLook","swLight","swComp","swColor"].forEach(id => $(id).value = "");
   $("swScope").value = "background";
   prompts = original;
+  $("tiers").innerHTML = "";
   render();
   say("");
 };
