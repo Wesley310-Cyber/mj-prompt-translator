@@ -210,6 +210,9 @@ footer.note{
 .stage img[hidden]{display:none}
 .stage span{font-size:12px;color:var(--dim);padding:12px}
 .compare figcaption{font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--dim);margin-top:6px}
+.shotbar{margin:0 0 14px}
+.shotbar a{display:inline-block;padding:9px 14px;border:1px solid var(--gold);border-radius:2px;color:var(--gold);text-decoration:none;font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase}
+.shotbar a:hover{background:var(--gold);color:#06383E}
 #history{display:flex;gap:8px;overflow-x:auto;margin-bottom:12px}
 #history button{padding:0;border:1px solid var(--border);background:none;cursor:pointer;flex:none;border-radius:2px}
 #history button[aria-current=true]{border-color:var(--gold);border-width:2px}
@@ -306,7 +309,8 @@ footer.note{
           <figure><div class="stage"><img id="afterImg" alt="Preview with your swaps" hidden><span id="afterNote">Pick a change, then press Preview</span></div><figcaption id="afterCap">Preview</figcaption></figure>
         </div>
         <div id="history" aria-label="Earlier previews"></div>
-        <p class="hintline">The subject stays. Preview as often as you like, then generate the prompt. The preview is made by Gemini, so treat it as a sketch of what MidJourney will do.</p>
+        <p class="shotbar" id="shotbar" hidden><a id="download" href="#">Download this preview</a></p>
+        <p class="hintline">The subject stays. Preview as often as you like. Generate prompt describes whichever preview is showing; Reset goes back to your original. The preview is made by Gemini, so treat it as a sketch of what MidJourney will do.</p>
         <div class="swapgrid">
           <div class="ctl wide">
             <label for="swSetting">New setting</label>
@@ -691,18 +695,22 @@ async function compile(data, system){
   return out;
 }
 
-async function extract(){
-  say("Reading the image.");
-  const image = imgB64;
+async function readPicture(image, media_type){
   const raw = await callClaude({
     model: MODEL, max_tokens: 4000, system: EXTRACT_SYSTEM,
     messages:[{ role:"user", content:[
-      { type:"image", source:{ type:"base64", media_type:"image/jpeg", data:image } },
+      { type:"image", source:{ type:"base64", media_type, data:image } },
       { type:"text", text:"Analyse this image and return the JSON." }
     ]}]
   });
+  return parseJson(raw);
+}
+async function extract(){
+  say("Reading the image.");
+  const image = imgB64;
+  const reading = await readPicture(image, "image/jpeg");
   if(image !== imgB64) return false;      // a different image was loaded meanwhile
-  analysis = parseJson(raw);
+  analysis = reading;
   showReadout(analysis);
   return true;
 }
@@ -768,16 +776,28 @@ function editInstruction(sw){
 }
 
 /* ---- previews ---- */
-let shots = [];
-function clearPreviews(){
-  shots = [];
-  $("history").innerHTML = "";
+let shots = [], current = -1;
+function hideShot(){
+  current = -1;
   $("afterImg").hidden = true;
   $("afterNote").hidden = false;
   $("afterCap").textContent = "Preview";
+  $("shotbar").hidden = true;
+  $("swapGo").textContent = "Generate prompt";
+  [...$("history").children].forEach(b => b.setAttribute("aria-current","false"));
+}
+function clearPreviews(){
+  shots = [];
+  $("history").innerHTML = "";
+  hideShot();
 }
 function showShot(i, restore){
   const shot = shots[i];
+  current = i;
+  $("download").href = shot.src;
+  $("download").download = "reverse-bench-preview-" + (i+1) + "." + (shot.src.includes("image/png") ? "png" : "jpg");
+  $("shotbar").hidden = false;
+  $("swapGo").textContent = "Generate prompt from preview " + (i+1);
   $("afterImg").src = shot.src;
   $("afterImg").hidden = false;
   $("afterNote").hidden = true;
@@ -815,6 +835,22 @@ $("previewGo").onclick = () => {
 
 $("swapGo").onclick = () => { if(imgB64) busy(async () => {
   const sw = readSwaps(), image = imgB64;
+  const shot = shots[current];
+  if(shot){
+    if(!shot.prompts){
+      say("Reading your preview.");
+      const [, mime, data] = shot.src.match(/^data:(.*?);base64,(.*)$/);
+      shot.reading = await readPicture(data, mime);
+      say("Writing your prompt.");
+      shot.prompts = await compile(shot.reading, COMPILE_SYSTEM);
+    }
+    if(image !== imgB64) return;
+    showReadout(shot.reading);
+    prompts = shot.prompts;
+    render();
+    say("");
+    return;
+  }
   if(!analysis && !await extract()) return;
   say("Writing your prompt.");
   const out = hasSwap(sw)
@@ -830,6 +866,8 @@ $("swapGo").onclick = () => { if(imgB64) busy(async () => {
 $("swapReset").onclick = () => {
   ["swSetting","swLook","swLight","swComp","swColor"].forEach(id => $(id).value = "");
   $("swScope").value = "background";
+  hideShot();
+  if(analysis) showReadout(analysis);
   prompts = original;
   $("tiers").innerHTML = "";
   render();
