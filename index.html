@@ -328,6 +328,7 @@ footer.note{
           <div class="ctl"><label for="swComp">Composition</label><select id="swComp"></select></div>
           <div class="ctl wide"><label for="swColor">Color</label><select id="swColor"></select></div>
         </div>
+        <p class="hintline" id="termsNote">Loading your terms from Notion…</p>
         <div class="swapbtns">
           <button id="previewGo">Preview</button>
           <button id="swapGo">Generate prompt</button>
@@ -487,8 +488,8 @@ Lengths, counting characters not words:
 All three describe the same image and must not contradict each other.`;
 
 /* ═══════════════════════════════════════════════════════════════════
-   2b. VOCABULARY — the 12 looks are copied from the Notion "Visual Terms"
-   database. To add a term, add a line here.
+   2b. VOCABULARY — the menus load from the Notion "Visual Terms" database.
+   The lists below are only the backup for when Notion can't be reached.
    ═══════════════════════════════════════════════════════════════════ */
 const LOOKS = {
   "Styles": {
@@ -741,6 +742,8 @@ $("run").onclick = () => { if(imgB64) busy(async () => {
 /* ---- swap menus ---- */
 function fill(id, map){
   const sel = $(id);
+  const chosen = sel.value;
+  sel.innerHTML = "";
   sel.add(new Option("Keep original",""));
   for(const [k,v] of Object.entries(map)){
     if(typeof v === "string"){ sel.add(new Option(k,v)); continue; }
@@ -748,8 +751,35 @@ function fill(id, map){
     for(const [name,phrase] of Object.entries(v)) g.appendChild(new Option(name,phrase));
     sel.appendChild(g);
   }
+  sel.value = chosen;
+  if(sel.selectedIndex < 0) sel.value = "";
 }
 fill("swLook",LOOKS); fill("swLight",LIGHTS); fill("swComp",COMPS); fill("swColor",COLORS);
+
+/* Light, Composition and Color fill their own menus; every other Type is a Look. */
+async function loadTerms(){
+  const note = $("termsNote");
+  try{
+    const res = await fetch("/api/terms");
+    const data = await res.json();
+    if(data.error) throw new Error(data.error);
+    if(!data.terms.length) throw new Error("Notion returned no complete rows.");
+    const menus = { Light:{}, Composition:{}, Color:{} }, looks = {};
+    for(const { term, type, phrase } of [...data.terms].sort((a,b) => a.type.localeCompare(b.type) || a.term.localeCompare(b.term))){
+      const target = Object.hasOwn(menus, type) ? menus[type] : (looks[type] ||= {});
+      target[term] = phrase;
+    }
+    const pick = (fromNotion, backup) => Object.keys(fromNotion).length ? fromNotion : backup;
+    fill("swLook", pick(looks, LOOKS));
+    fill("swLight", pick(menus.Light, LIGHTS));
+    fill("swComp", pick(menus.Composition, COMPS));
+    fill("swColor", pick(menus.Color, COLORS));
+    note.textContent = data.terms.length + " terms loaded from Notion. Added a row? Reload the page.";
+  }catch(err){
+    note.textContent = "Using the built-in terms. " + err.message;
+  }
+}
+loadTerms();
 
 const FIELDS = ["swSetting","swLook","swScope","swLight","swComp","swColor"];
 function readSwaps(){
